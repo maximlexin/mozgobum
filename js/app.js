@@ -1069,7 +1069,7 @@
     if (!canCheck(q)) return;
     let ok = false;
     if (q.type === 'choice') ok = Number(L.sel) === q.a;
-    else if (q.type === 'input') { const value = $('#ans').value; ok = q.grade3Numeric ? /^\d+(\.\d+)?$/.test(normalize(value)) && Number(normalize(value)) === Number(q.a) : matchInput(value, q.a); }
+    else if (q.type === 'input') { const value = $('#ans').value; ok = q.grade3Numeric ? /^\d+(?:\.0+)?$/.test(normalize(value)) && normalize(value).replace(/^0+(?=\d)|\.0+$/g, '') === String(q.a) : matchInput(value, q.a); }
     else if (q.type === 'order') ok = L.ord.every((bi, k) => q._bank[bi] === q.items[k]);
     else if (q.type === 'dictation') {
       // принимаем основной порядок слов и допустимые варианты (accept)

@@ -2,6 +2,13 @@
 (() => {
   const $ = (s, el = document) => el.querySelector(s);
   const app = $('#app');
+  // During a staggered PWA update, never restore or write progress with an incomplete subject catalog.
+  if (!window.MB || !MB.R || !MB.CONFIG || !MB.cloud || !MB.pay ||
+      !MB.mascot || !MB.scene || !MB.sound || !Array.isArray(MB.subjects) ||
+      !['math', 'geo', 'rus', 'phys', 'bio', 'math3', 'rus3'].every(id => MB.subjects.some(s => s.id === id))) {
+    app.innerHTML = '<div class="full-screen onboard"><h1>Мозгобум</h1><p>Обновляем игру. Твой прогресс сохранён. Проверь интернет и попробуй снова.</p><a class="btn big" href="">Повторить загрузку</a></div>';
+    return;
+  }
   const { shuffle, pick } = MB.R;
 
   const KEY = 'mozgobum-v1';
@@ -19,7 +26,7 @@
     days: {}, progress: {}, mistakes: [],
     lessons: 0, perfect: 0, bosses: 0, fives: 0, finals: 0, fixed: 0, correctTotal: 0, bestCombo: 0,
     subjPlayed: {}, quests: { day: '', list: [] }, achievements: {},
-    look: { hat: null, face: null, neck: null, skin: 'purple' }, owned: ['purple'], subject: 'math', since: Date.now(),
+    look: { hat: null, face: null, neck: null, skin: 'purple' }, owned: ['purple'], subject: 'math', schoolGrade: 7, grade3Subject: 'math3', gradeSelected: false, since: Date.now(),
     boost: { shield: 1, fifty: 2, x2: 1, x2Until: 0 },   // стартовый набор бустеров
     play: { day: '', ms: 0, opened: [] },                 // минуты игры сегодня и открытые сундуки
     theoryRead: [],                                       // темы, где открывали теорию
@@ -84,6 +91,28 @@
   };
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const subjById = id => MB.subjects.find(s => s.id === id) || MB.subjects[0];
+  const gradeOfSubject = s => s.grade || 7;
+  const subjectsFor = grade => MB.subjects.filter(s => gradeOfSubject(s) === grade);
+  const schoolGrade = () => S.schoolGrade === 3 ? 3 : 7;
+  // Keep the legacy subject field on a grade-7 ID, even during grade-3 study.
+  // This preserves the old selection on rollback to the preceding version.
+  const currentSubjectId = () => {
+    const grade = schoolGrade(), id = grade === 3 ? S.grade3Subject : S.subject;
+    const subjects = subjectsFor(grade);
+    return subjects.some(s => s.id === id) ? id : subjects[0].id;
+  };
+  function chooseSchoolGrade(grade) {
+    if (![3, 7].includes(grade)) return false;
+    S.schoolGrade = grade; S.gradeSelected = true;
+    if (!subjectsFor(7).some(s => s.id === S.subject)) S.subject = 'math';
+    if (!subjectsFor(3).some(s => s.id === S.grade3Subject)) S.grade3Subject = 'math3';
+    return true;
+  }
+  function gradeTabs(subj, act) {
+    return '<div class="set-row grade-select"><span>Класс</span><div class="seg" role="group" aria-label="Выбери класс">' +
+      [3, 7].map(g => '<button class="'+(gradeOfSubject(subj)===g?'on':'')+'" aria-pressed="'+(gradeOfSubject(subj)===g)+'" data-act="'+act+'" data-g="'+g+'">'+g+' класс</button>').join('') +
+      '</div></div>';
+  }
   const todayXp = () => S.days[today()] || 0;
 
   // ---------- Сердца ----------
@@ -222,7 +251,7 @@
   // ---------- Ежедневные задания ----------
   function ensureQuests() {
     if (S.quests.day === today()) return;
-    const subj = pick(MB.subjects);
+    const subj = pick(subjectsFor(schoolGrade()));
     const pool = [
       { kind: 'lessons', target: 3, text: 'Пройди 3 урока', reward: 15 },
       { kind: 'perfect', target: 1, text: 'Пройди урок без ошибок', reward: 15 },
@@ -258,7 +287,7 @@
     { id: 'boss', icon: '👑', title: 'Покоритель', text: 'Сдай экзамен по теме', test: () => S.bosses >= 1 },
     { id: 'excellent', icon: '🅰️', title: 'Отличник', text: 'Сдай экзамен на 5', test: () => S.fives >= 1 },
     { id: 'final', icon: '🎓', title: 'Выпускник', text: 'Сдай итоговый экзамен', test: () => S.finals >= 1 },
-    { id: 'all', icon: '🎓', title: 'Универсал', text: 'Уроки по всем предметам', test: () => MB.subjects.every(s => S.subjPlayed[s.id]) },
+    { id: 'all', icon: '🎓', title: 'Универсал', text: 'Уроки по всем предметам', test: () => [3, 7].some(g => subjectsFor(g).every(s => S.subjPlayed[s.id])) },
     { id: 'ny', icon: '🎄', title: 'Новогоднее настроение', text: 'Собери 3 новогодние вещи', test: () => S.owned.filter(id => MB.ITEMS[id] && MB.ITEMS[id].ny).length >= 3 },
     { id: 'rich', icon: '💎', title: 'Богач', text: 'Накопи 500 кристаллов', test: () => S.gems >= 500 },
     { id: 'fashion', icon: '👗', title: 'Модник', text: 'Собери 5 вещей для Бума', test: () => S.owned.filter(id => id !== 'purple').length >= 5 },
@@ -274,7 +303,7 @@
 
   // ---------- Путь уроков ----------
   // Каждая тема заканчивается экзаменом, предмет — итоговым экзаменом.
-  const finalUnit = subj => ({ id: subj.id + '-final', title: 'Итоговый экзамен', desc: 'Вся программа 7 класса по предмету', lessons: [] });
+  const finalUnit = subj => ({ id: subj.id + '-final', title: 'Итоговый экзамен', desc: 'Вся программа ' + gradeOfSubject(subj) + ' класса по предмету', lessons: [] });
   function pathOf(subj) {
     const list = [];
     subj.units.forEach((u, ui) => {
@@ -625,6 +654,7 @@
   let sheet = null;          // открытая карточка урока
   let L = null;              // текущий урок
   let onboardStep = 0;
+  let classPickerOpen = false;
 
   function go(v) { view = v; sheet = null; render(); window.scrollTo(0, 0); }
 
@@ -739,9 +769,9 @@
     return `<section class="next-card" aria-label="Что дальше" style="--c:${subj.color};--cd:${subj.dark}">${main}<div class="next-alts">${alts}</div></section>`;
   }
   function learnView() {
-    const subj = subjById(S.subject), path = pathOf(subj);
+    const subj = subjById(currentSubjectId()), path = pathOf(subj);
     const curIdx = path.findIndex(e => !stars(e.key));
-    let html = `<div class="subj-tabs">${MB.subjects.map(s => `<button class="subj ${s.id === subj.id ? 'active' : ''}" style="--c:${s.color};--cd:${s.dark}" data-act="subj" data-s="${s.id}"><span>${s.icon}</span>${s.title}</button>`).join('')}</div>
+    let html = `${gradeTabs(subj, 'grade')}<div class="subj-tabs">${subjectsFor(gradeOfSubject(subj)).map(s => `<button class="subj ${s.id === subj.id ? 'active' : ''}" style="--c:${s.color};--cd:${s.dark}" data-act="subj" data-s="${s.id}"><span>${s.icon}</span>${s.title}</button>`).join('')}</div>
       ${nextCard(subj, path, curIdx)}
       <div class="hello"><div class="hello-m" data-act="boom-talk" title="Потрогай Бума">${MB.mascot(S.lastDay === today() ? 'happy' : 'wow', S.look)}</div><div class="bubble">${mascotLine()}</div></div>
       ${nyCard()}
@@ -775,7 +805,7 @@
     return html;
   }
   function sheetHtml() {
-    const subj = subjById(S.subject), path = pathOf(subj);
+    const subj = subjById(currentSubjectId()), path = pathOf(subj);
     const e = path.find(x => x.key === sheet);
     if (!e) return '';
     const locked = isLocked(path, e), st = stars(e.key);
@@ -814,7 +844,7 @@
     L = newLesson(entry.boss ? 'exam' : 'lesson', buildQuestions(entry.pool, entry.boss ? entry.size : LESSON_SIZE));
     L.jump = jump;
     L.entry = entry;
-    L.subj = S.subject;
+    L.subj = currentSubjectId();
     T('lesson_start', { mode: L.mode, key: entry.key, subj: L.subj, jump: !!jump });
     sheet = null;
     view = 'lesson';
@@ -1039,7 +1069,7 @@
     if (!canCheck(q)) return;
     let ok = false;
     if (q.type === 'choice') ok = Number(L.sel) === q.a;
-    else if (q.type === 'input') ok = matchInput($('#ans').value, q.a);
+    else if (q.type === 'input') { const value = $('#ans').value; ok = q.grade3Numeric ? /^\d+(\.\d+)?$/.test(normalize(value)) && Number(normalize(value)) === Number(q.a) : matchInput(value, q.a); }
     else if (q.type === 'order') ok = L.ord.every((bi, k) => q._bank[bi] === q.items[k]);
     else if (q.type === 'dictation') {
       // принимаем основной порядок слов и допустимые варианты (accept)
@@ -1325,7 +1355,7 @@
     const subjects = MB.subjects.map(sb => {
       const path = pathOf(sb).filter(e => !e.final), done = path.filter(e => stars(e.key)).length;
       const grades = Object.keys(S.tests).filter(k => k.startsWith(sb.id + ':')).map(k => S.tests[k].best || 0);
-      return { id: sb.id, title: sb.title, done, total: path.length, pct: path.length ? Math.round(done / path.length * 100) : 0, test: grades.length ? Math.max(...grades) : 0,
+      return { id: sb.id, title: sb.title + ' · ' + gradeOfSubject(sb) + ' класс', done, total: path.length, pct: path.length ? Math.round(done / path.length * 100) : 0, test: grades.length ? Math.max(...grades) : 0,
         mistakes: S.mistakes.filter(m => m.subj === sb.id).length };
     });
     return { active, xp, lessons, minutes, acc: cor + wr ? Math.round(cor / (cor + wr) * 100) : null, subjects, due: dueMistakes().length,
@@ -1375,7 +1405,7 @@
   const dictPool = (subj, unitId) => subj.units.filter(u => !unitId || u.id === unitId).flatMap(u => u.lessons.flatMap(l => l.pool))
     .filter(q => typeof q === 'object' && (q.type === 'dictation' || q.type === 'formula'));
   function testsView() {
-    const subj = subjById(testSubj || S.subject);
+    const subj = subjById(testSubj || currentSubjectId());
     // диктанты — по темам: показываем темы, где есть хотя бы 3 задания «собери определение / формулу»
     const dictUnits = subj.units.map((u, i) => [u, i, dictPool(subj, u.id)]).filter(x => x[2].length >= 3);
     const card = (uid, title, desc, icon) => {
@@ -1389,7 +1419,7 @@
     };
     return `<h1 class="page-title">Тесты</h1>
       <p class="muted">Как настоящая контрольная: подсказок и сердец нет, правильные ответы и разбор ошибок — в конце. Оценка от 2 до 5.</p>
-      <div class="subj-tabs">${MB.subjects.map(s => `<button class="subj ${s.id === subj.id ? 'active' : ''}" style="--c:${s.color};--cd:${s.dark}" data-act="tsubj" data-s="${s.id}"><span>${s.icon}</span>${s.title}</button>`).join('')}</div>
+      ${gradeTabs(subj, 'tgrade')}<div class="subj-tabs">${subjectsFor(gradeOfSubject(subj)).map(s => `<button class="subj ${s.id === subj.id ? 'active' : ''}" style="--c:${s.color};--cd:${s.dark}" data-act="tsubj" data-s="${s.id}"><span>${s.icon}</span>${s.title}</button>`).join('')}</div>
       <div class="set-row test-len"><span>Вопросов в тесте</span><div class="seg">${[10, 20, 30].map(n => `<button class="${testLen === n ? 'on' : ''}" data-act="tlen" data-n="${n}">${n}</button>`).join('')}</div></div>
       <div class="tests">
         ${card('all', 'Вся программа', `Задания из всех тем: ${subj.title.toLowerCase()}`, '🏆')}
@@ -1618,6 +1648,7 @@
       <div class="card par-entry"><div><b>Для родителей</b><small class="muted" style="display:block">Итоги недели: сколько занимался, что получается, что повторить</small></div><button class="btn small" data-act="nav" data-v="parents">Открыть</button></div>
       <h3 class="sec">Настройки</h3>
       <div class="card settings">
+        <div class="set-row"><span>Класс</span><button class="btn small ghost" data-act="choose-class">${schoolGrade()} класс · изменить</button></div>
         <div class="set-row"><span>Цель дня</span><div class="seg">${[[10, 'Легко'], [20, 'Норм'], [30, 'Серьёзно'], [50, 'Жёстко']].map(([g, t]) => `<button class="${S.goal === g ? 'on' : ''}" data-act="goal" data-g="${g}">${t}<small>${g} XP</small></button>`).join('')}</div></div>
         <div class="set-row"><span>Звук</span><button class="toggle ${S.sound ? 'on' : ''}" data-act="sound" aria-label="Звук"><i></i></button></div>
         <div class="set-row"><span>❄️ Снегопад<small class="muted" style="display:block">Сам включается с 1 декабря по 15 января</small></span><button class="toggle ${snowOn() ? 'on' : ''}" data-act="snow" aria-label="Снегопад"><i></i></button></div>
@@ -1724,13 +1755,26 @@
       ${body}`;
   }
 
+  // ---------- Первое открытие: явный выбор класса ----------
+  function gradePickView() {
+    return `<main class="full-screen onboard grade-picker">
+      <div class="big-mascot jump">${MB.mascot('wow', S.look)}</div>
+      <h1>В каком классе учишься?</h1>
+      <p>Выбери свою программу. Прогресс по другому классу не пропадёт; класс можно изменить позже.</p>
+      <div class="goals">
+        <button class="goal-card" style="text-align:left;gap:12px" data-act="grade-init" data-g="3"><b>3 класс</b><span>Математика, русский язык</span></button>
+        <button class="goal-card" style="text-align:left;gap:12px" data-act="grade-init" data-g="7"><b>7 класс</b><span>Алгебра, геометрия, русский, физика, биология</span></button>
+      </div>
+      ${classPickerOpen ? '<button class="btn big ghost" data-act="grade-cancel">Назад</button>' : ''}
+    </main>`;
+  }
   // ---------- Знакомство ----------
   function onboardView() {
     if (onboardStep === 0) {
       return `<div class="full-screen onboard">
         <div class="big-mascot jump">${MB.mascot('wow')}</div>
         <h1>Привет! Я Бум 👋</h1>
-        <p>Я помогу прокачать мозг по школьной программе. Сейчас открыта программа 7 класса: алгебра, геометрия, русский, физика, биология. Пара минут в день — и ты легенда.</p>
+        <p>Я помогу прокачать мозг по школьной программе. Ты выбрал(а) ${schoolGrade()} класс. В любой момент можно изменить класс. Пара минут в день — и ты легенда.</p>
         <input id="nameInp" class="name-inp" maxlength="20" placeholder="Как тебя зовут?" value="${esc(S.name)}">
         <button class="btn big" data-act="ob-next">Дальше</button>
       </div>`;
@@ -1780,6 +1824,7 @@
     if (view !== lastView || qKey !== lastQuestion) lockInput();
     lastView = view; lastQuestion = qKey;
     updateSnow();
+    if (S.gradeSelected !== true || classPickerOpen) { document.body.className = 'v-onboard'; app.innerHTML = gradePickView(); return; }
     if (!S.onboarded) { document.body.className = 'v-onboard'; app.innerHTML = onboardView(); return; }
     if (!S.consent && MB.CONFIG.features.legal) { document.body.className = 'v-onboard'; app.innerHTML = consentView(); return; }
     if (view === 'lesson' && L) { app.innerHTML = lessonView(); mountPad(); return; }
@@ -1820,11 +1865,27 @@
       go(el.dataset.v);
       if (el.dataset.v === 'stats' && !stats.data) loadStats();
     },
-    subj: el => { S.subject = el.dataset.s; save(); scrolledOnce = false; render(); MB.sound.play('tap'); },
+    subj: el => {
+      const id = el.dataset.s;
+      if (!subjectsFor(schoolGrade()).some(s => s.id === id)) return;
+      if (schoolGrade() === 3) S.grade3Subject = id; else S.subject = id;
+      testSubj = null; save(); scrolledOnce = false; render(); MB.sound.play('tap');
+    },
+    'grade-init': el => {
+      if (!chooseSchoolGrade(Number(el.dataset.g))) return;
+      classPickerOpen = false; testSubj = null; sheet = null; view = 'learn';
+      save(); scrolledOnce = false; render(); MB.sound.play('tap');
+    },
+    'choose-class': () => { classPickerOpen = true; render(); },
+    'grade-cancel': () => { classPickerOpen = false; render(); },
+    grade: el => {
+      if (!chooseSchoolGrade(Number(el.dataset.g))) return;
+      testSubj = null; sheet = null; save(); scrolledOnce = false; render(); MB.sound.play('tap');
+    },
     node: el => { sheet = el.dataset.k; render(); MB.sound.play('tap'); },
     'close-sheet': () => { sheet = null; render(); },
     noop: () => {},
-    start: el => { const e = pathOf(subjById(S.subject)).find(x => x.key === el.dataset.k); if (e) startLesson(e, el.dataset.jump === '1'); },
+    start: el => { const e = pathOf(subjById(currentSubjectId())).find(x => x.key === el.dataset.k); if (e) startLesson(e, el.dataset.jump === '1'); },
     tf: el => { if (L.state !== 'answer') return; L.sel = el.dataset.v; check(); },
     tok: el => { if (L.state !== 'answer') return; L.sel = el.dataset.i; check(); },
     sitem: el => { if (L.state !== 'answer') return; const i = Number(el.dataset.i); L.sort.sel = L.sort.sel === i ? null : i; MB.sound.play('tap'); refreshBody(); },
@@ -1868,7 +1929,7 @@
     'dev-skip': () => { if (L && L.state === 'answer') answer(true); },
     'dev-done': el => { S.progress[el.dataset.k] = { stars: 3, plays: 0, grade: 5 }; save(); sheet = null; render(); toast('DEV: засчитано'); },
     'dev-upto': el => {
-      const path = pathOf(subjById(S.subject)), upto = path.findIndex(x => x.key === el.dataset.k);
+      const path = pathOf(subjById(currentSubjectId())), upto = path.findIndex(x => x.key === el.dataset.k);
       path.slice(0, upto + 1).forEach(x => { S.progress[x.key] = { stars: 3, plays: 0, grade: x.boss ? 5 : undefined }; });
       save(); sheet = null; render(); toast('DEV: всё до этого уровня засчитано');
     },
@@ -1920,8 +1981,9 @@
     },
     'streak-continue': () => { const back = { review: 'review', test: 'tests' }[L.mode] || 'learn'; L = null; scrolledOnce = false; go(back); },
     tsubj: el => { testSubj = el.dataset.s; render(); MB.sound.play('tap'); },
+    tgrade: el => { const subjects = subjectsFor(Number(el.dataset.g)); if (!subjects.length) return; testSubj = subjects[0].id; render(); MB.sound.play('tap'); },
     tlen: el => { testLen = Number(el.dataset.n); render(); MB.sound.play('tap'); },
-    tstart: el => startTest(testSubj || S.subject, el.dataset.u),
+    tstart: el => startTest(testSubj || currentSubjectId(), el.dataset.u),
     tretry: () => { const { subj, testUid } = L; L = null; startTest(subj, testUid); },
     'review-start': startReview,
     claim: el => {

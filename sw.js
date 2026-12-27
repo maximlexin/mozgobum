@@ -1,5 +1,5 @@
 // Офлайн-кэш. При изменении файлов игры поднимай VERSION, чтобы телефоны получили обновление.
-const VERSION = 'mozgobum-v48';
+const VERSION = 'mozgobum-v49';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest', 'icons/icon.svg', 'fonts/nunito.css', 'fonts/nunito-cyrillic-ext.woff2', 'fonts/nunito-cyrillic.woff2', 'fonts/nunito-latin-ext.woff2', 'fonts/nunito-latin.woff2', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/util.js', 'js/config.js', 'js/cloud.js', 'js/pay.js', 'js/content-math.js', 'js/content-geometry.js', 'js/content-russian.js',
@@ -26,6 +26,7 @@ self.addEventListener('fetch', e => {
     url.pathname === new URL('index.html', gameRoot).pathname;
   const cacheKey = isEntry ? gameRoot.href : e.request;
   if (!isEntry && url.search) return;
+  const knownStatic = isEntry || FILES.some(file => new URL(file, gameRoot).href === url.href);
   e.respondWith((async () => {
     const cache = await caches.open(VERSION);
     let response;
@@ -35,6 +36,12 @@ self.addEventListener('fetch', e => {
       const cached = await cache.match(cacheKey);
       if (cached) return cached;
       throw error;
+    }
+    // A transient server failure is not usable even when the network is up.
+    // Only fall back to previously cached, built-in game assets; retain actual 4xx and other URLs.
+    if (knownStatic && response.status >= 500 && response.status < 600) {
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
     }
     if (response.ok && response.status !== 206) {
       e.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));

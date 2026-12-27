@@ -374,10 +374,11 @@
   // Сначала показываем то, чего игрок ещё не видел (запоминаем последние 400 фиксированных вопросов),
   // а генераторы и вопросы с пулами всегда считаются «свежими» — они каждый раз разные.
   const SEEN_MAX = 400;
-  function buildQuestions(pool, count) {
+  function buildQuestions(pool, count, lesson = false) {
     const out = [], used = new Set(), rec = S.seen || (S.seen = {});
     const fixed = it => typeof it === 'object' && !it.pool && !it.pick;
-    const fresh = it => (fixed(it) ? !rec[qid(it)] : true);
+    // In regular lessons only, introduce unseen illustrated cards first.
+    const fresh = it => fixed(it) && rec[qid(it)] ? 0 : lesson && it.exercise ? 2 : 1;
     let bag = [], guard = 0;
     while (out.length < count && guard++ < count * 25) {
       if (!bag.length) { bag = shuffle(pool); bag.sort((a, b) => fresh(a) - fresh(b)); }   // pop берёт с конца: свежие — первыми
@@ -841,7 +842,7 @@
   function startLesson(entry, jump = false) {
     syncHearts();
     if (!entry.boss && outOfHearts()) { L = null; T('hearts_out', { where: 'start' }); go('fail'); return; }
-    L = newLesson(entry.boss ? 'exam' : 'lesson', buildQuestions(entry.pool, entry.boss ? entry.size : LESSON_SIZE));
+    L = newLesson(entry.boss ? 'exam' : 'lesson', buildQuestions(entry.pool, entry.boss ? entry.size : LESSON_SIZE, !entry.boss));
     L.jump = jump;
     L.entry = entry;
     L.subj = currentSubjectId();
@@ -870,8 +871,48 @@
       shielded: false, fiftyUsed: false, qStart: Date.now() });
   }
 
+  // Only local templates are rendered. q.q is also a complete plain-text fallback for v49.
+  function practiceCard(code) {
+    switch (code) {
+      case 'M01': return ['Сколько минут в пути автобус А?', `
+        <table class="v50-times"><caption>Расписание автобусов</caption>
+          <thead><tr><th scope="col">Автобус</th><th scope="col">Выезд</th><th scope="col">Прибытие</th></tr></thead>
+          <tbody><tr><th scope="row">А</th><td>09:48</td><td>10:17</td></tr>
+          <tr><th scope="row">Б</th><td>10:12</td><td>10:46</td></tr></tbody>
+        </table>`];
+      case 'M02': return ['На сколько книг больше прочитала Оля, чем Ира?', `
+        <figure class="v50-chart"><figcaption>Прочитанные книги</figcaption>
+          <div class="v50-bars" role="img" aria-label="Миша прочитал 4 книги, Оля — 6 книг, Ира — 3 книги. Одна клетка обозначает одну книгу.">
+            <div aria-hidden="true">${[6,5,4,3,2,1].map(n => '<span>'+n+'</span>').join('')}</div>
+            ${[4,6,3].map(n => '<div aria-hidden="true">'+'<i></i>'.repeat(n)+'</div>').join('')}
+            <b aria-hidden="true">Миша</b><b aria-hidden="true">Оля</b><b aria-hidden="true">Ира</b>
+          </div><small>Одна клетка — одна книга</small>
+        </figure>`];
+      case 'M03': return ['Какие размеры у новой фигуры?', `
+        <div class="v50-paper">
+          <p>Две карточки по 3 см × 2 см. Совмести короткие стороны без наложения.</p>
+          <details><summary><span>Соединить карточки</span><span>Раздвинуть карточки</span></summary>
+            <span class="v50-joined">Короткие стороны совпали.</span></details>
+          <div class="v50-grid" role="img" aria-label="Две карточки по три клетки в длину и две в ширину. Короткие стороны обращены друг к другу."><i></i><i></i></div>
+        </div>`];
+      case 'R01': return ['Какое объявление точно передаёт все сведения?', `
+        <div class="v50-notice"><b>Выставка рисунков</b>
+          <div>Когда? <strong>28 декабря в 12:00</strong></div>
+          <div>Где? <strong>Кабинет 7</strong></div>
+        </div>`];
+      case 'R02': return ['Сколько букв и звуков в слове «объём»?', `
+        <div class="v50-letters" aria-hidden="true">${[...'объём'].map(x=>'<b>'+x+'</b>').join('')}</div>`];
+      case 'R03': return ['Как изменить слова «высокий дом» в обеих фразах?', `
+        <div class="v50-phrases"><p>Подойти <b>к</b> …</p><p>Рассказать <b>о</b> …</p></div>`];
+      default: return null;
+    }
+  }
+
+
+
   function lessonView() {
     const q = L.queue[L.idx];
+    const practice = practiceCard(q.exercise);
     const pct = L.done / L.total * 100;
     const titles = { choice: 'Выбери ответ', input: 'Впиши ответ', match: 'Найди пары', order: 'Расставь по порядку',
       tf: 'Верно или нет?', find: q.lines ? 'Найди ошибку в решении' : 'Найди ошибку', sort: 'Разложи по группам', commas: 'Расставь запятые',
@@ -891,11 +932,12 @@
       <div class="combo-slot">${L.combo >= 3 ? `<div class="combo-badge">🔥 ${L.combo} подряд!</div>` : ''}</div>
       <div class="qcard" key="${L.idx}">
         <div class="qtype-row"><div class="qtype">${label}${q.title || titles[q.type]}</div>${MB.cloud.on() ? '<button class="report-btn" data-act="report" aria-label="Сообщить об ошибке в задании">Ошибка в задании?</button>' : ''}</div>
-        <div class="q-head"><div class="q-mascot">${MB.mascot('happy', S.look)}</div><h2 class="qtext">${q.q}</h2></div>
+        <div class="q-head"><div class="q-mascot">${MB.mascot('happy', S.look)}</div><h2 class="qtext">${practice ? practice[0] : q.q}</h2></div>
+        ${practice ? `<div class="v50" data-practice="${esc(q.exercise)}">${practice[1]}</div>` : ''}
         <div class="qbody">${bodyHtml(q)}</div>
         <div class="pad-box">${padHtml()}</div>
       </div>
-      <div class="lesson-foot" id="foot">${footHtml(q)}</div>
+      <div class="lesson-foot" id="foot" ${practice ? 'aria-live="polite" aria-atomic="true"' : ''}>${footHtml(q)}</div>
     </div>`;
   }
   // ---------- Черновик: поле для записей и чертежей под заданием ----------
@@ -979,7 +1021,7 @@
       const numeric = isNumeric(q);
       return `<div class="inp-wrap">
         ${numeric ? '<button class="neg-btn" data-act="neg" title="Поставить или убрать минус">±</button>' : ''}
-        <input id="ans" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="${numeric ? 'decimal' : 'text'}" placeholder="Твой ответ">
+        <input id="ans" ${q.exercise === 'M01' ? 'aria-label="Время в пути в минутах"' : ''} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="${numeric ? 'decimal' : 'text'}" placeholder="Твой ответ">
         ${q.unit ? `<span class="u-suf">${q.unit}</span>` : ''}
       </div>`;
     }
@@ -1045,7 +1087,7 @@
       <div class="fb-body">
         <div class="fb-title">${ok ? '✅ ' + praise : '❌ ' + pick(['Не совсем…', 'Почти!', 'Ошибочка'])}</div>
         ${!ok && q.type !== 'match' ? `<div class="fb-ans">Правильно: <b>${shownAnswer(q)}</b></div>` : ''}
-        ${q.ex && (!ok || q.type === 'match') ? `<div class="fb-ex">${q.ex}</div>` : ''}
+        ${q.ex && (!ok || q.type === 'match' || q.exercise) ? `<div class="fb-ex">${q.ex}</div>` : ''}
         ${L.shielded ? '<div class="fb-shield">🛡️ Щит спас сердце!</div>' : ''}
         ${!ok && L.mode === 'lesson' ? '<div class="fb-note">Вопрос вернётся в конце урока и попадёт в «Ошибки».</div>' : ''}
         ${!ok && L.mode === 'exam' ? '<div class="fb-note">Ошибка попадёт в «Работу над ошибками».</div>' : ''}
@@ -1175,10 +1217,10 @@
     }
     refreshBoosts();
     // Правильный ответ — быстрый автопереход. Ошибка — только по кнопке «Дальше»: надо успеть прочитать разбор.
-    L.wait = ok ? 1200 : 0;
+    L.wait = ok && !q.exercise ? 1200 : 0;
     refreshFoot();
     lockInput();   // двойной клик по «Проверить» не должен сразу нажать «Дальше»
-    if (ok) {
+    if (L.wait) {
       const cur = L;
       // пока открыто окно (например, «Выйти из урока?») — урок не листаем
       const tick = () => { if (L !== cur || L.state !== 'feedback') return; if (dialog) { L.timer = setTimeout(tick, 400); return; } next(); };
@@ -1827,7 +1869,13 @@
     if (S.gradeSelected !== true || classPickerOpen) { document.body.className = 'v-onboard'; app.innerHTML = gradePickView(); return; }
     if (!S.onboarded) { document.body.className = 'v-onboard'; app.innerHTML = onboardView(); return; }
     if (!S.consent && MB.CONFIG.features.legal) { document.body.className = 'v-onboard'; app.innerHTML = consentView(); return; }
-    if (view === 'lesson' && L) { app.innerHTML = lessonView(); mountPad(); return; }
+    if (view === 'lesson' && L) {
+      const wasPractice = !!app.querySelector('.v50');
+      app.innerHTML = lessonView();
+      if (wasPractice || app.querySelector('.v50')) window.scrollTo({top:0, behavior:'instant'});
+      mountPad();
+      return;
+    }
     if (view === 'result' && L) { app.innerHTML = resultView(); countUp(); return; }
     if (view === 'streak' && L) { app.innerHTML = streakView(); return; }
     if (view === 'fail') { app.innerHTML = failView(); return; }
